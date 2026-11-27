@@ -3,6 +3,7 @@ node_modules/
 .env.*
 !.env.example
 supabase/setup.local.sql
+supabase/.temp/
 .deploy-secrets.env
 .vercel/
 .firebase/

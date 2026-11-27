@@ -40,10 +40,12 @@ if (status) {
   await run(["commit", "-m", "Supabase Edge Functions cloud bot"]);
 }
 
-await run(["push", "-u", "origin", "main"], {
-  ...process.env,
-  GIT_CONFIG_COUNT: "1",
-  GIT_CONFIG_KEY_0: "http.extraheader",
-  GIT_CONFIG_VALUE_0: `Authorization: Bearer ${token}`,
-});
+await run([
+  "-c",
+  `http.extraheader=Authorization: Bearer ${token}`,
+  "push",
+  "-u",
+  "origin",
+  "main",
+]);
 console.log("Код в https://github.com/JarpticD/engbot_tg");
