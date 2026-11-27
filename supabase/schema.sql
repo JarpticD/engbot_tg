@@ -201,3 +201,12 @@ alter table public.engbot_users enable row level security;
 alter table public.engbot_words enable row level security;
 alter table public.engbot_imports enable row level security;
 alter table public.engbot_reminder_log enable row level security;
+
+-- В новых проектах Supabase права на таблицы не выдаются автоматически:
+-- сервисная роль Edge Functions должна явно их получить (RLS она обходит).
+grant all on public.engbot_users to service_role;
+grant all on public.engbot_words to service_role;
+grant all on public.engbot_imports to service_role;
+grant all on public.engbot_reminder_log to service_role;
+grant usage, select on sequence public.engbot_words_id_seq to service_role;
+grant usage, select on sequence public.engbot_reminder_log_id_seq to service_role;
