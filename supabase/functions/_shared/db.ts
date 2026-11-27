@@ -1,0 +1,18 @@
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+/**
+ * Клиент Supabase с service-role ключом.
+ * Используется только в Edge Functions; в браузер ключ не попадает.
+ */
+export function adminClient() {
+  return createClient(
+    Deno.env.get("SUPABASE_URL")!,
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+    {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    }
+  );
+}

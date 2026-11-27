@@ -1,0 +1,186 @@
+// Полный деплой: Supabase DB + secrets + Edge Functions + pg_cron + Telegram webhook + GitHub.
+// Запуск через приватную карточку:
+//   node scripts/deploy.mjs
+// Секреты читаются из окружения или из .env (не коммитится).
+
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const root = resolve(import.meta.dirname, "..");
+process.chdir(root);
+
+function loadEnvFile(path) {
+  const result = {};
+  if (!existsSync(path)) return result;
+  for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+    const match = /^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*)\s*$/.exec(line);
+    if (!match) continue;
+    let value = match[2];
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    result[match[1]] = value;
+  }
+  return result;
+}
+
+const fileEnv = loadEnvFile(resolve(root, ".env"));
+const env = { ...fileEnv, ...process.env };
+
+function requireValue(name) {
+  const value = env[name];
+  if (!value) throw new Error(`Не задан ${name}`);
+  return value;
+}
+
+function run(command, args, options = {}) {
+  return new Promise((done, fail) => {
+    const child = spawn(command, args, {
+      cwd: root,
+      stdio: "inherit",
+      shell: process.platform === "win32",
+      env: { ...process.env, ...(options.env ?? {}) },
+    });
+    child.on("error", fail);
+    child.on("close", (code) => {
+      if (code === 0) done();
+      else fail(new Error(`${command} завершился с кодом ${code}`));
+    });
+  });
+}
+
+const npx = process.platform === "win32" ? "npx.cmd" : "npx";
+const supabaseArgs = (...args) => ["--yes", "supabase@latest", ...args];
+
+function configProjectRef() {
+  const text = readFileSync(resolve(root, "supabase/config.toml"), "utf8");
+  return /project_id\s*=\s*"([^"]+)"/.exec(text)?.[1] ?? "";
+}
+
+const suppliedRef = env.SUPABASE_PROJECT_REF ?? "";
+const projectRef = /^[a-z0-9]{20}$/.test(suppliedRef)
+  ? suppliedRef
+  : configProjectRef();
+if (!projectRef) throw new Error("Не удалось определить SUPABASE_PROJECT_REF");
+if (suppliedRef && suppliedRef !== projectRef) {
+  console.log("Переданное значение не похоже на ref — использую project_id из supabase/config.toml.");
+}
+
+const botToken =
+  env.TELEGRAM_BOT_TOKEN_NEW || env.TELEGRAM_BOT_TOKEN || env.BOT_TOKEN;
+if (!botToken) throw new Error("Не задан TELEGRAM_BOT_TOKEN (или BOT_TOKEN в .env)");
+const githubToken = requireValue("GITHUB_TOKEN");
+requireValue("SUPABASE_ACCESS_TOKEN");
+
+const cronSecret = env.CRON_SECRET || randomBytes(32).toString("hex");
+const webhookSecret =
+  env.TELEGRAM_WEBHOOK_SECRET || randomBytes(32).toString("hex");
+const supabaseUrl = `https://${projectRef}.supabase.co`;
+const functions = [
+  "engbot-telegram-webhook",
+  "engbot-cron-reminders",
+  "engbot-telegram-setup",
+];
+
+const secretsFile = resolve(root, ".deploy-secrets.env");
+const setupFile = resolve(root, "supabase/setup.local.sql");
+
+try {
+  writeFileSync(
+    secretsFile,
+    [
+      `TELEGRAM_BOT_TOKEN=${botToken}`,
+      `TELEGRAM_WEBHOOK_SECRET=${webhookSecret}`,
+      `CRON_SECRET=${cronSecret}`,
+      "",
+    ].join("\n"),
+    { mode: 0o600 }
+  );
+
+  const template = readFileSync(
+    resolve(root, "supabase/setup.sql.example"),
+    "utf8"
+  );
+  writeFileSync(
+    setupFile,
+    template
+      .replaceAll("{{SUPABASE_URL}}", supabaseUrl)
+      .replaceAll("{{CRON_SECRET}}", cronSecret),
+    { mode: 0o600 }
+  );
+
+  console.log(">>> 1/6 Применяю схему базы данных");
+  await run(npx, supabaseArgs(
+    "db", "query", `--remote=${projectRef}`,
+    "--file", "supabase/schema.sql", "--yes"
+  ));
+
+  console.log(">>> 2/6 Записываю секреты Edge Functions");
+  await run(npx, supabaseArgs(
+    "secrets", "set", `--remote=${projectRef}`,
+    "--env-file", ".deploy-secrets.env", "--yes"
+  ));
+
+  console.log(">>> 3/6 Деплою Edge Functions");
+  await run(npx, supabaseArgs(
+    "functions", "deploy", ...functions,
+    `--remote=${projectRef}`, "--use-api", "--no-verify-jwt", "--yes"
+  ));
+
+  console.log(">>> 4/6 Включаю pg_cron и ставлю вебхук через pg_net");
+  await run(npx, supabaseArgs(
+    "db", "query", `--remote=${projectRef}`,
+    "--file", "supabase/setup.local.sql", "--yes"
+  ));
+
+  console.log(">>> 5/6 Проверяю вебхук Telegram");
+  let setupData;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const setupResponse = await fetch(
+      `${supabaseUrl}/functions/v1/engbot-telegram-setup`,
+      { headers: { "x-cron-secret": cronSecret } }
+    );
+    setupData = await setupResponse.json();
+    if (setupData?.ok) break;
+    if (attempt === 5) {
+      throw new Error(
+        `Telegram setup: ${setupData?.description ?? JSON.stringify(setupData)}`
+      );
+    }
+    // Секреты Edge Functions могут несколько секунд не подхватываться.
+    await new Promise((done) => setTimeout(done, 3000));
+  }
+  console.log(`Webhook: ${setupData.result?.url ?? "поставлен"}`);
+
+  console.log(">>> 6/6 Пушу в GitHub");
+  const status = await new Promise((done, fail) => {
+    const child = spawn("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" });
+    let output = "";
+    child.stdout.on("data", (chunk) => (output += chunk));
+    child.on("error", fail);
+    child.on("close", (code) => (code === 0 ? done(output.trim()) : fail(new Error("git status"))));
+  });
+  if (status) {
+    await run("git", ["add", "-A"]);
+    await run("git", ["commit", "-m", "Supabase Edge Functions cloud bot"]);
+  }
+  // Токен живёт только в окружении этого процесса: в .git/config он не попадает.
+  await run("git", ["push", "-u", "origin", "main"], {
+    env: {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "http.extraheader",
+      GIT_CONFIG_VALUE_0: `Authorization: Bearer ${githubToken}`,
+    },
+  });
+
+  console.log("Готово. Секреты CRON_SECRET и TELEGRAM_WEBHOOK_SECRET сохранены в supabase/setup.local.sql (не в git).");
+} finally {
+  if (existsSync(secretsFile)) unlinkSync(secretsFile);
+  // setup.local.sql оставляем: он содержит CRON_SECRET для повторного вызова
+  // вебхука и файл уже в .gitignore.
+}

@@ -1,0 +1,52 @@
+-- ============================================================
+-- Настройка pg_cron и вебхука Telegram.
+-- Скрипт scripts/deploy.mjs подставляет {{SUPABASE_URL}} и {{CRON_SECRET}}
+-- и сохраняет результат в supabase/setup.local.sql (не коммитится).
+-- ============================================================
+
+create extension if not exists pg_cron;
+create extension if not exists pg_net;
+
+-- 1. Функция, которую вызывает планировщик.
+create or replace function public.engbot_invoke_reminders()
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  perform net.http_post(
+    url := '{{SUPABASE_URL}}/functions/v1/engbot-cron-reminders',
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'x-cron-secret', '{{CRON_SECRET}}'
+    ),
+    body := '{}'::jsonb,
+    timeout_milliseconds := 15000
+  );
+end $$;
+
+-- 2. Расписание: 10:00 и 19:00 по Москве = 07:00 и 16:00 UTC.
+--    Москва не переводит часы, поэтому фиксированный UTC корректен.
+select cron.unschedule('engbot-reminders')
+where exists (select 1 from cron.job where jobname = 'engbot-reminders');
+
+select cron.schedule(
+  'engbot-reminders',
+  '0 7,16 * * *',
+  $$select public.engbot_invoke_reminders()$$
+);
+
+-- 3. Один раз поставить вебхук Telegram на Edge Function.
+select net.http_post(
+  url := '{{SUPABASE_URL}}/functions/v1/engbot-telegram-setup',
+  headers := jsonb_build_object(
+    'Content-Type', 'application/json',
+    'x-cron-secret', '{{CRON_SECRET}}'
+  ),
+  body := '{}'::jsonb,
+  timeout_milliseconds := 15000
+) as webhook_request_id;
+
+-- Проверка (через 10–20 секунд):
+-- select id, status_code, error_msg, content
+-- from net._http_response order by id desc limit 5;
+-- select jobid, jobname, schedule from cron.job;
+-- select jobid, status, return_message, start_time
+-- from cron.job_run_details order by start_time desc limit 5;

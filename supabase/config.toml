@@ -1,0 +1,15 @@
+# Отдельный Supabase-проект engbot. Имена функций имеют префикс engbot_,
+# поэтому при желании их можно развернуть и в общем проекте с todo-tg.
+project_id = "pcgamlxmiaqsalaleyrx"
+
+# Функции вызывают Telegram и pg_cron, а не браузер,
+# поэтому JWT-проверка выключена. Доступ защищён секретами в заголовках:
+# x-telegram-bot-api-secret-token / x-cron-secret.
+[functions.engbot-telegram-webhook]
+verify_jwt = false
+
+[functions.engbot-cron-reminders]
+verify_jwt = false
+
+[functions.engbot-telegram-setup]
+verify_jwt = false

@@ -1,0 +1,8 @@
+apple - яблоко
+book - книга
+sun - солнце
+water - вода
+friend - друг
+learn - учить
+word - слово
+reminder - напоминание

@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+!.env.example
+supabase/setup.local.sql
+.deploy-secrets.env
+.vercel/
+.firebase/
+*.log
