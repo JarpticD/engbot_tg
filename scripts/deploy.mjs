@@ -169,14 +169,16 @@ try {
     await run("git", ["add", "-A"]);
     await run("git", ["commit", "-m", "Supabase Edge Functions cloud bot"]);
   }
-  // Токен живёт только в окружении этого процесса: в .git/config он не попадает.
-  await run("git", ["push", "-u", "origin", "main"], {
-    env: {
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: "http.extraheader",
-      GIT_CONFIG_VALUE_0: `Authorization: Bearer ${githubToken}`,
-    },
-  });
+  // Токен передаётся только как аргумент http.extraheader текущего процесса:
+  // в .git/config он не попадает.
+  await run("git", [
+    "-c",
+    `http.extraheader=Authorization: Bearer ${githubToken}`,
+    "push",
+    "-u",
+    "origin",
+    "main",
+  ]);
 
   console.log("Готово. Секреты CRON_SECRET и TELEGRAM_WEBHOOK_SECRET сохранены в supabase/setup.local.sql (не в git).");
 } finally {
