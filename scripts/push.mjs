@@ -40,9 +40,10 @@ if (status) {
   await run(["commit", "-m", "Supabase Edge Functions cloud bot"]);
 }
 
+const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
 await run([
   "-c",
-  `http.extraheader=Authorization: Bearer ${token}`,
+  `http.extraheader=Authorization: Basic ${basic}`,
   "push",
   "-u",
   "origin",
