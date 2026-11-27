@@ -40,10 +40,15 @@ function requireValue(name) {
 
 function run(command, args, options = {}) {
   return new Promise((done, fail) => {
+    // npx.cmd на Windows требует shell; git получает аргументы как есть,
+    // чтобы сообщение коммита с пробелами не разбивалось на pathspec'ы.
+    const useShell =
+      options.shell ??
+      (process.platform === "win32" && command.toLowerCase().startsWith("npx"));
     const child = spawn(command, args, {
       cwd: root,
       stdio: "inherit",
-      shell: process.platform === "win32",
+      shell: useShell,
       env: { ...process.env, ...(options.env ?? {}) },
     });
     child.on("error", fail);
@@ -72,7 +77,10 @@ if (suppliedRef && suppliedRef !== projectRef) {
 }
 
 const botToken =
-  env.TELEGRAM_BOT_TOKEN_NEW || env.TELEGRAM_BOT_TOKEN || env.BOT_TOKEN;
+  env.TELEGRAM_BOT_TOKEN_FRESH ||
+  env.TELEGRAM_BOT_TOKEN_NEW ||
+  env.TELEGRAM_BOT_TOKEN ||
+  env.BOT_TOKEN;
 if (!botToken) throw new Error("Не задан TELEGRAM_BOT_TOKEN (или BOT_TOKEN в .env)");
 const githubToken = requireValue("GITHUB_TOKEN");
 requireValue("SUPABASE_ACCESS_TOKEN");
@@ -171,9 +179,10 @@ try {
   }
   // Токен передаётся только как аргумент http.extraheader текущего процесса:
   // в .git/config он не попадает.
+  const basic = Buffer.from(`x-access-token:${githubToken}`).toString("base64");
   await run("git", [
     "-c",
-    `http.extraheader=Authorization: Bearer ${githubToken}`,
+    `http.extraheader=Authorization: Basic ${basic}`,
     "push",
     "-u",
     "origin",
