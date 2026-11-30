@@ -76,16 +76,24 @@ if (suppliedRef && suppliedRef !== projectRef) {
   console.log("Переданное значение не похоже на ref — использую project_id из supabase/config.toml.");
 }
 
-// CODE_ONLY=1 — только схема, функции и пуш: секреты и вебхук не трогаем,
-// поэтому токен бота в этом режиме не нужен.
-const codeOnly = env.CODE_ONLY === "1";
-const botToken =
+// CODE_ONLY — только схема, функции и пуш: секреты и вебхук не трогаем,
+// поэтому токен бота в этом режиме не нужен. Пустое значение тоже считается
+// включённым режимом: карточку секретов часто оставляют незаполненной.
+const codeOnlyFlag = env.CODE_ONLY;
+const codeOnly =
+  codeOnlyFlag !== undefined &&
+  !["0", "false", "no"].includes(String(codeOnlyFlag).trim().toLowerCase());
+
+const explicitBotToken =
   env.TELEGRAM_BOT_TOKEN_FRESH ||
   env.TELEGRAM_BOT_TOKEN_NEW ||
-  env.TELEGRAM_BOT_TOKEN ||
-  env.BOT_TOKEN;
+  env.TELEGRAM_BOT_TOKEN;
+const botToken = explicitBotToken || env.BOT_TOKEN;
 if (!codeOnly && !botToken) {
   throw new Error("Не задан TELEGRAM_BOT_TOKEN (или BOT_TOKEN в .env)");
+}
+if (!codeOnly && !explicitBotToken && env.BOT_TOKEN) {
+  console.log("Внимание: используется BOT_TOKEN из локального .env — убедитесь, что он актуален.");
 }
 const githubToken = requireValue("GITHUB_TOKEN");
 requireValue("SUPABASE_ACCESS_TOKEN");
