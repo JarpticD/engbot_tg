@@ -16,7 +16,6 @@ import {
 } from "../_shared/packs.js";
 import { repliedWordMessageIds } from "../_shared/replies.js";
 import {
-  answerMessage,
   escapeHtml,
   parseDocument,
   pickWord,
@@ -732,13 +731,16 @@ async function handleCallback(callback: any, admin: Admin) {
       return;
     }
     await answerCallbackQuery(callbackId, known ? "Записал ✅" : "Повторим 🔁");
+    // Вместо редактирования в сообщение с пояснением удаляем его целиком,
+    // чтобы в чате не оставались отработанные карточки слов.
     if (messageId) {
-      await editTelegramMessage(
-        chatId,
-        messageId,
-        answerMessage(result.english, result.russian, known, !result.active),
-        { reply_markup: NO_KEYBOARD }
-      );
+      await admin.rpc("engbot_take_word_message", {
+        p_telegram_id: userId,
+        p_chat_id: chatId,
+        p_message_id: messageId,
+      });
+      const deleted = await deleteTelegramMessage(chatId, messageId);
+      if (!deleted.ok) console.log("delete answered word message:", deleted.error);
     }
     await sendNextWord(admin, chatId, userId);
     return;
