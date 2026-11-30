@@ -76,18 +76,26 @@ if (suppliedRef && suppliedRef !== projectRef) {
   console.log("Переданное значение не похоже на ref — использую project_id из supabase/config.toml.");
 }
 
+// CODE_ONLY=1 — только схема, функции и пуш: секреты и вебхук не трогаем,
+// поэтому токен бота в этом режиме не нужен.
+const codeOnly = env.CODE_ONLY === "1";
 const botToken =
   env.TELEGRAM_BOT_TOKEN_FRESH ||
   env.TELEGRAM_BOT_TOKEN_NEW ||
   env.TELEGRAM_BOT_TOKEN ||
   env.BOT_TOKEN;
-if (!botToken) throw new Error("Не задан TELEGRAM_BOT_TOKEN (или BOT_TOKEN в .env)");
+if (!codeOnly && !botToken) {
+  throw new Error("Не задан TELEGRAM_BOT_TOKEN (или BOT_TOKEN в .env)");
+}
 const githubToken = requireValue("GITHUB_TOKEN");
 requireValue("SUPABASE_ACCESS_TOKEN");
 
-const cronSecret = env.CRON_SECRET || randomBytes(32).toString("hex");
-const webhookSecret =
-  env.TELEGRAM_WEBHOOK_SECRET || randomBytes(32).toString("hex");
+const cronSecret = codeOnly
+  ? env.CRON_SECRET ?? ""
+  : env.CRON_SECRET || randomBytes(32).toString("hex");
+const webhookSecret = codeOnly
+  ? env.TELEGRAM_WEBHOOK_SECRET ?? ""
+  : env.TELEGRAM_WEBHOOK_SECRET || randomBytes(32).toString("hex");
 const supabaseUrl = `https://${projectRef}.supabase.co`;
 const functions = [
   "engbot-telegram-webhook",
@@ -99,28 +107,30 @@ const secretsFile = resolve(root, ".deploy-secrets.env");
 const setupFile = resolve(root, "supabase/setup.local.sql");
 
 try {
-  writeFileSync(
-    secretsFile,
-    [
-      `TELEGRAM_BOT_TOKEN=${botToken}`,
-      `TELEGRAM_WEBHOOK_SECRET=${webhookSecret}`,
-      `CRON_SECRET=${cronSecret}`,
-      "",
-    ].join("\n"),
-    { mode: 0o600 }
-  );
+  if (!codeOnly) {
+    writeFileSync(
+      secretsFile,
+      [
+        `TELEGRAM_BOT_TOKEN=${botToken}`,
+        `TELEGRAM_WEBHOOK_SECRET=${webhookSecret}`,
+        `CRON_SECRET=${cronSecret}`,
+        "",
+      ].join("\n"),
+      { mode: 0o600 }
+    );
 
-  const template = readFileSync(
-    resolve(root, "supabase/setup.sql.example"),
-    "utf8"
-  );
-  writeFileSync(
-    setupFile,
-    template
-      .replaceAll("{{SUPABASE_URL}}", supabaseUrl)
-      .replaceAll("{{CRON_SECRET}}", cronSecret),
-    { mode: 0o600 }
-  );
+    const template = readFileSync(
+      resolve(root, "supabase/setup.sql.example"),
+      "utf8"
+    );
+    writeFileSync(
+      setupFile,
+      template
+        .replaceAll("{{SUPABASE_URL}}", supabaseUrl)
+        .replaceAll("{{CRON_SECRET}}", cronSecret),
+      { mode: 0o600 }
+    );
+  }
 
   console.log(">>> 1/6 Применяю схему базы данных");
   await run(npx, supabaseArgs(
@@ -128,11 +138,15 @@ try {
     "--file", "supabase/schema.sql", "--yes"
   ));
 
-  console.log(">>> 2/6 Записываю секреты Edge Functions");
-  await run(npx, supabaseArgs(
-    "secrets", "set", `--remote=${projectRef}`,
-    "--env-file", ".deploy-secrets.env", "--yes"
-  ));
+  if (codeOnly) {
+    console.log(">>> 2/6 Пропускаю секреты (CODE_ONLY)");
+  } else {
+    console.log(">>> 2/6 Записываю секреты Edge Functions");
+    await run(npx, supabaseArgs(
+      "secrets", "set", `--remote=${projectRef}`,
+      "--env-file", ".deploy-secrets.env", "--yes"
+    ));
+  }
 
   console.log(">>> 3/6 Деплою Edge Functions");
   await run(npx, supabaseArgs(
@@ -140,30 +154,35 @@ try {
     `--remote=${projectRef}`, "--use-api", "--no-verify-jwt", "--yes"
   ));
 
-  console.log(">>> 4/6 Включаю pg_cron и ставлю вебхук через pg_net");
-  await run(npx, supabaseArgs(
-    "db", "query", `--remote=${projectRef}`,
-    "--file", "supabase/setup.local.sql", "--yes"
-  ));
+  if (codeOnly) {
+    console.log(">>> 4/6 Пропускаю pg_cron (CODE_ONLY)");
+    console.log(">>> 5/6 Пропускаю проверку вебхука (CODE_ONLY)");
+  } else {
+    console.log(">>> 4/6 Включаю pg_cron и ставлю вебхук через pg_net");
+    await run(npx, supabaseArgs(
+      "db", "query", `--remote=${projectRef}`,
+      "--file", "supabase/setup.local.sql", "--yes"
+    ));
 
-  console.log(">>> 5/6 Проверяю вебхук Telegram");
-  let setupData;
-  for (let attempt = 1; attempt <= 5; attempt++) {
-    const setupResponse = await fetch(
-      `${supabaseUrl}/functions/v1/engbot-telegram-setup`,
-      { headers: { "x-cron-secret": cronSecret } }
-    );
-    setupData = await setupResponse.json();
-    if (setupData?.ok) break;
-    if (attempt === 5) {
-      throw new Error(
-        `Telegram setup: ${setupData?.description ?? JSON.stringify(setupData)}`
+    console.log(">>> 5/6 Проверяю вебхук Telegram");
+    let setupData;
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      const setupResponse = await fetch(
+        `${supabaseUrl}/functions/v1/engbot-telegram-setup`,
+        { headers: { "x-cron-secret": cronSecret } }
       );
+      setupData = await setupResponse.json();
+      if (setupData?.ok) break;
+      if (attempt === 5) {
+        throw new Error(
+          `Telegram setup: ${setupData?.description ?? JSON.stringify(setupData)}`
+        );
+      }
+      // Секреты Edge Functions могут несколько секунд не подхватываться.
+      await new Promise((done) => setTimeout(done, 3000));
     }
-    // Секреты Edge Functions могут несколько секунд не подхватываться.
-    await new Promise((done) => setTimeout(done, 3000));
+    console.log(`Webhook: ${setupData.result?.url ?? "поставлен"}`);
   }
-  console.log(`Webhook: ${setupData.result?.url ?? "поставлен"}`);
 
   console.log(">>> 6/6 Пушу в GitHub");
   const status = await new Promise((done, fail) => {
@@ -189,7 +208,11 @@ try {
     "main",
   ]);
 
-  console.log("Готово. Секреты CRON_SECRET и TELEGRAM_WEBHOOK_SECRET сохранены в supabase/setup.local.sql (не в git).");
+  console.log(
+    codeOnly
+      ? "Готово. Секреты и вебхук не менялись (CODE_ONLY)."
+      : "Готово. Секреты CRON_SECRET и TELEGRAM_WEBHOOK_SECRET сохранены в supabase/setup.local.sql (не в git)."
+  );
 } finally {
   if (existsSync(secretsFile)) unlinkSync(secretsFile);
   // setup.local.sql оставляем: он содержит CRON_SECRET для повторного вызова

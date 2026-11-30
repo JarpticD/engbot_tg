@@ -59,6 +59,13 @@ export async function editTelegramMessage(
   });
 }
 
+export async function deleteTelegramMessage(
+  chatId: number | string,
+  messageId: number
+): Promise<ApiResult> {
+  return apiCall("deleteMessage", { chat_id: chatId, message_id: messageId });
+}
+
 export async function answerCallbackQuery(
   callbackId: string,
   text?: string
