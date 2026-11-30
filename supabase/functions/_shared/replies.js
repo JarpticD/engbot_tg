@@ -1,5 +1,7 @@
-// Ответ пользователя на сообщение бота со словом узнаём по inline-кнопкам
-// «Знаю / Не помню» — отдельного хранилища message_id для этого не нужно.
+// Сообщение бота со словом распознаём двумя способами:
+// 1) по inline-кнопкам «Знаю / Не помню» у свежего сообщения,
+// 2) по спойлеру в тексте — для старых сообщений, у которых кнопки уже убраны
+//    после ответа или которые Telegram прислал без reply_markup.
 const WORD_BUTTON = /^(?:know|forgot):\d+$/;
 
 export function repliedWordMessageIds(message) {
@@ -7,7 +9,7 @@ export function repliedWordMessageIds(message) {
   if (!reply || reply.from?.is_bot !== true) return null;
 
   const rows = reply.reply_markup?.inline_keyboard;
-  const isWordMessage =
+  const byKeyboard =
     Array.isArray(rows) &&
     rows.some(
       (row) =>
@@ -16,7 +18,10 @@ export function repliedWordMessageIds(message) {
           WORD_BUTTON.test(String(button?.callback_data ?? ""))
         )
     );
-  if (!isWordMessage) return null;
+  const byText =
+    typeof reply.text === "string" && reply.text.includes("<tg-spoiler>");
+
+  if (!byKeyboard && !byText) return null;
 
   const botMessageId = reply.message_id;
   if (typeof botMessageId !== "number") return null;

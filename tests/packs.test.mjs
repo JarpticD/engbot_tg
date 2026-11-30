@@ -39,6 +39,15 @@ test("учитывает кнопку «Не помню»", () => {
   assert.equal(repliedWordMessageIds({ message_id: 5, reply_to_message: reply }).botMessageId, 77);
 });
 
+test("находит слово по тексту со спойлером, когда кнопок уже нет", () => {
+  const reply = {
+    message_id: 44,
+    from: { id: 1, is_bot: true },
+    text: "<b>apple</b> — <tg-spoiler>яблоко</tg-spoiler>",
+  };
+  assert.equal(repliedWordMessageIds({ message_id: 45, reply_to_message: reply }).botMessageId, 44);
+});
+
 test("игнорирует ответы не на слова и не на бота", () => {
   assert.equal(repliedWordMessageIds({ message_id: 2 }), null);
   assert.equal(

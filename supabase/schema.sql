@@ -141,6 +141,19 @@ begin
     foreign key (telegram_id) references public.engbot_users(telegram_id) on delete cascade;
 exception when duplicate_object then null; end $$;
 
+-- ---------- Сообщения бота со словами ----------
+-- По reply_to_message.message_id находим именно сообщение со словом,
+-- даже если Telegram не прислал reply_markup или кнопки уже убраны после ответа.
+create table if not exists public.engbot_word_messages (
+  telegram_id bigint not null,
+  chat_id bigint not null,
+  message_id bigint not null,
+  created_at timestamptz not null default now(),
+  primary key (chat_id, message_id)
+);
+create index if not exists engbot_word_messages_user_idx
+  on public.engbot_word_messages (telegram_id, created_at);
+
 -- ---------- Журнал напоминаний ----------
 create table if not exists public.engbot_reminder_log (
   id bigserial primary key,
@@ -354,6 +367,44 @@ begin
   return jsonb_build_object('action', v_action, 'payload', v_payload);
 end $$;
 
+create or replace function public.engbot_track_word_message(
+  p_telegram_id bigint,
+  p_chat_id bigint,
+  p_message_id bigint
+)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.engbot_word_messages
+   where created_at < now() - interval '48 hours';
+
+  insert into public.engbot_word_messages (telegram_id, chat_id, message_id, created_at)
+  values (p_telegram_id, p_chat_id, p_message_id, now())
+  on conflict (chat_id, message_id) do update set created_at = excluded.created_at;
+end $$;
+
+-- Возвращает не null, если это было сообщение бота со словом; запись удаляем,
+-- чтобы повторный ответ на уже удалённое сообщение ничего не делал.
+create or replace function public.engbot_take_word_message(
+  p_telegram_id bigint,
+  p_chat_id bigint,
+  p_message_id bigint
+)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_found boolean;
+begin
+  delete from public.engbot_word_messages
+   where telegram_id = p_telegram_id
+     and chat_id = p_chat_id
+     and message_id = p_message_id;
+
+  get diagnostics v_found = row_count;
+  if v_found then
+    return jsonb_build_object('message_id', p_message_id);
+  end if;
+  return null;
+end $$;
+
 -- p_pack_id = null означает текущий пак пользователя.
 create or replace function public.engbot_add_words(
   p_telegram_id bigint,
@@ -518,6 +569,8 @@ revoke all on function public.engbot_set_active_pack(bigint, bigint) from public
 revoke all on function public.engbot_list_packs(bigint) from public, anon, authenticated;
 revoke all on function public.engbot_set_pending_action(bigint, text, jsonb) from public, anon, authenticated;
 revoke all on function public.engbot_take_pending_action(bigint) from public, anon, authenticated;
+revoke all on function public.engbot_track_word_message(bigint, bigint, bigint) from public, anon, authenticated;
+revoke all on function public.engbot_take_word_message(bigint, bigint, bigint) from public, anon, authenticated;
 revoke all on function public.engbot_add_words(bigint, jsonb, bigint) from public, anon, authenticated;
 revoke all on function public.engbot_replace_pool(bigint, jsonb, bigint) from public, anon, authenticated;
 revoke all on function public.engbot_record_answer(bigint, bigint, boolean) from public, anon, authenticated;
@@ -531,6 +584,8 @@ grant execute on function public.engbot_set_active_pack(bigint, bigint) to servi
 grant execute on function public.engbot_list_packs(bigint) to service_role;
 grant execute on function public.engbot_set_pending_action(bigint, text, jsonb) to service_role;
 grant execute on function public.engbot_take_pending_action(bigint) to service_role;
+grant execute on function public.engbot_track_word_message(bigint, bigint, bigint) to service_role;
+grant execute on function public.engbot_take_word_message(bigint, bigint, bigint) to service_role;
 grant execute on function public.engbot_add_words(bigint, jsonb, bigint) to service_role;
 grant execute on function public.engbot_replace_pool(bigint, jsonb, bigint) to service_role;
 grant execute on function public.engbot_record_answer(bigint, bigint, boolean) to service_role;
@@ -546,6 +601,7 @@ alter table public.engbot_packs enable row level security;
 alter table public.engbot_words enable row level security;
 alter table public.engbot_imports enable row level security;
 alter table public.engbot_pending_actions enable row level security;
+alter table public.engbot_word_messages enable row level security;
 alter table public.engbot_reminder_log enable row level security;
 
 -- В новых проектах Supabase права на таблицы не выдаются автоматически:
@@ -555,6 +611,7 @@ grant all on public.engbot_packs to service_role;
 grant all on public.engbot_words to service_role;
 grant all on public.engbot_imports to service_role;
 grant all on public.engbot_pending_actions to service_role;
+grant all on public.engbot_word_messages to service_role;
 grant all on public.engbot_reminder_log to service_role;
 grant usage, select on sequence public.engbot_packs_id_seq to service_role;
 grant usage, select on sequence public.engbot_words_id_seq to service_role;

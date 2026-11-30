@@ -301,9 +301,19 @@ async function sendNextWord(admin: Admin, chatId: number, userId: number) {
     .update({ last_word_id: word.id })
     .eq("telegram_id", userId);
 
-  await sendTelegramMessage(chatId, wordMessage(word.english, word.russian), {
-    reply_markup: wordKeyboard(word.id),
-  });
+  const sent = await sendTelegramMessage(
+    chatId,
+    wordMessage(word.english, word.russian),
+    { reply_markup: wordKeyboard(word.id) }
+  );
+  const sentMessageId = sent?.data?.result?.message_id;
+  if (typeof sentMessageId === "number") {
+    await admin.rpc("engbot_track_word_message", {
+      p_telegram_id: userId,
+      p_chat_id: chatId,
+      p_message_id: sentMessageId,
+    });
+  }
 }
 
 async function sendStats(admin: Admin, chatId: number, userId: number) {
@@ -442,11 +452,24 @@ async function handleMessage(message: any, admin: Admin) {
   if (!chatId || !userId) return;
 
   // Ответ на слово бота: удаляем и сообщение бота, и сам ответ пользователя.
-  const replied = repliedWordMessageIds(message);
-  if (replied) {
-    await deleteTelegramMessage(chatId, replied.botMessageId);
-    if (replied.userMessageId !== null) {
-      await deleteTelegramMessage(chatId, replied.userMessageId);
+  // Сначала ищем message_id в БД, затем пробуем распознать по кнопкам/спойлеру —
+  // Telegram не всегда присылает reply_markup в reply_to_message.
+  const replyMessage = message?.reply_to_message;
+  const replyMessageId = replyMessage?.message_id;
+  if (typeof replyMessageId === "number") {
+    const { data: tracked } = await admin.rpc("engbot_take_word_message", {
+      p_telegram_id: userId,
+      p_chat_id: chatId,
+      p_message_id: replyMessageId,
+    });
+    const byContent = repliedWordMessageIds(message);
+    if (tracked || byContent) {
+      const botDelete = await deleteTelegramMessage(chatId, replyMessageId);
+      if (!botDelete.ok) console.log("delete bot message:", botDelete.error);
+      if (typeof message.message_id === "number") {
+        const userDelete = await deleteTelegramMessage(chatId, message.message_id);
+        if (!userDelete.ok) console.log("delete reply message:", userDelete.error);
+      }
     }
   }
 
